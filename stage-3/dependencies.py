@@ -1,5 +1,6 @@
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
+from itertools import accumulate
 
 from versions import package_fields, version_key
 
@@ -32,42 +33,86 @@ def provenance(packages, requirements):
     return roots
 
 
-def feasible_upgrades(current, newer, requires):
-    """Remove versions whose outgoing requirements have no remaining support."""
-    domains = {package: [version, *newer(package)] for package, version in current.items()}
-    dependents = defaultdict(set)
-    queued = set()
-    pending = deque()
-    for package, domain in domains.items():
-        for version in domain[1:]:
-            for target in requires(package, version):
-                dependents[target].add(package)
-                if package not in queued:
-                    queued.add(package)
-                    pending.append(package)
+class UpgradeConstraints:
+    def __init__(self, current, newer, requires):
+        self.current = current
+        self.domains = {}
+        self.ranges = defaultdict(dict)
+        self.incident = defaultdict(list)
+        boundaries = defaultdict(set)
+        for package, installed in current.items():
+            candidates = []
+            for version in (installed, *newer(package)):
+                requirements = requires(package, version)
+                # A newer release cannot require a missing package. An unchanged
+                # release can retain its existing unmet requirements.
+                if version != installed and requirements.keys() - current.keys():
+                    continue
+                candidates.append(version)
+                for target, bounds in requirements.items():
+                    if target in current:
+                        self.ranges[package, target][version] = bounds
+                        boundaries[target].update(bound for bound in bounds if bound is not None)
+            self.domains[package] = tuple(candidates)
+        for edge in self.ranges:
+            source, target = edge
+            self.incident[source].append(edge)
+            self.incident[target].append(edge)
+        self.boundaries = {target: sorted(bounds) for target, bounds in boundaries.items()}
 
-    def supported(target, bounds):
-        versions = domains.get(target, ())
-        low, high = bounds
-        index = 0 if low is None else bisect_left(versions, low)
-        return index < len(versions) and (high is None or versions[index] < high)
+    def interval(self, package, version):
+        return bisect_right(self.boundaries.get(package, ()), version)
 
-    while pending:
-        package = pending.popleft()
-        queued.remove(package)
-        previous = domains[package]
-        # An unchanged version may already have broken requirements on other
-        # unchanged packages. The search checks it if those packages move.
-        remaining = [previous[0]]
-        for version in previous[1:]:
-            if all(supported(target, bounds) for target, bounds in requires(package, version).items()):
-                remaining.append(version)
-        if len(remaining) < len(previous):
-            domains[package] = remaining
-            for dependent in dependents[package] - queued:
-                queued.add(dependent)
-                pending.append(dependent)
-    return {package: tuple(domain[1:]) for package, domain in domains.items()}
+    def revise(self, source, target, domains):
+        """Keep versions with a compatible choice on the other end of this edge."""
+        sources, targets = domains[source], domains[target]
+        ranges = self.ranges[source, target]
+        source_current, target_current = self.current[source], self.current[target]
+        target_stays = targets[0] == target_current
+        source_choices = []
+        # Mark supported intervals of the sorted target domain by their
+        # boundaries, without comparing every pair of release versions.
+        coverage = [0] * (len(targets) + 1)
+        all_targets = False
+        for version in sources:
+            if version not in ranges:
+                source_choices.append(version)
+                all_targets = True
+                continue
+            low, high = ranges[version]
+            start = 0 if low is None else bisect_left(targets, low)
+            stop = len(targets) if high is None else bisect_left(targets, high)
+            both_stay = target_stays and version == source_current
+            if start < stop or both_stay:
+                source_choices.append(version)
+                coverage[start] += 1
+                coverage[stop] -= 1
+                if both_stay:
+                    coverage[0] += 1
+                    coverage[1] -= 1
+        if all_targets:
+            return tuple(source_choices), targets
+        target_choices = tuple(version for version, count in zip(targets, accumulate(coverage)) if count)
+        return tuple(source_choices), target_choices
+
+    def propagate(self, domains, changed=None):
+        edges = self.ranges if changed is None else self.incident.get(changed, ())
+        pending = deque(edges)
+        queued = set(edges)
+        while pending:
+            edge = pending.popleft()
+            queued.remove(edge)
+            revisions = self.revise(*edge, domains)
+            for package, versions in zip(edge, revisions):
+                if not versions:
+                    return False
+                if len(versions) != len(domains[package]):
+                    domains[package] = versions
+                    for neighbor in self.incident[package]:
+                        if neighbor != edge and neighbor not in queued:
+                            queued.add(neighbor)
+                            pending.append(neighbor)
+        return True
 
 
 class DeploymentUpgrades:
@@ -81,7 +126,7 @@ class DeploymentUpgrades:
             for target, bounds in self.requires(package, version).items():
                 self.incoming[target].append((package, bounds))
         self.available = {}
-        self.feasible = None
+        self.constraints = None
         self.selected = {}
 
     def requires(self, package, version):
@@ -116,13 +161,24 @@ class DeploymentUpgrades:
         chosen = {**self.selected, package: target}
         if not support:
             return chosen if next(self.violations(chosen), None) is None else None
-        if self.feasible is None:
-            self.feasible = feasible_upgrades(self.current, self.newer, self.requires)
-        if target not in self.feasible[package]:
+        if self.constraints is None:
+            self.constraints = UpgradeConstraints(self.current, self.newer, self.requires)
+        domains = self.constraints.domains.copy()
+        if target not in domains[package]:
             return None
-        return self.repair(chosen, funded, remaining - fee)
+        domains.update({name: (version,) for name, version in chosen.items()})
+        if not self.constraints.propagate(domains):
+            return None
+        return self.repair(chosen, domains, funded, remaining - fee)
 
-    def repair(self, chosen, funded, remaining):
+    def repair(self, chosen, domains, funded, remaining):
+        required_slots = sum(
+            package not in chosen and versions[0] != self.current[package]
+            and all(self.slot(package, version) not in funded for version in versions)
+            for package, versions in domains.items()
+        )
+        if required_slots > remaining:
+            return None
         repairs = None
         # A violated edge has at least one fixed, upgraded endpoint. Any valid
         # extension must repair it by moving the other endpoint to a newer release.
@@ -131,10 +187,10 @@ class DeploymentUpgrades:
                 return None
             if source in chosen:
                 change = target
-                candidates = (version for version in self.feasible.get(target, ()) if in_range(version, bounds))
+                candidates = (version for version in domains.get(target, ()) if in_range(version, bounds))
             else:
                 change = source
-                candidates = (version for version in self.feasible[source]
+                candidates = (version for version in domains[source]
                               if self.permits(source, version, target, chosen[target]))
             options = []
             for version in candidates:
@@ -148,8 +204,20 @@ class DeploymentUpgrades:
         if repairs is None:
             return chosen
         change, options = repairs
+        tried = set()
         for fee, version in sorted(options):
-            result = self.repair({**chosen, change: version}, funded, remaining - fee)
+            # Versions in the same interval satisfy the same incoming ranges.
+            # With identical outgoing requirements and slot cost, they give
+            # the rest of this deployment the same choices.
+            signature = (fee, self.constraints.interval(change, version),
+                         frozenset(self.requires(change, version).items()))
+            if signature in tried:
+                continue
+            tried.add(signature)
+            narrowed = {**domains, change: (version,)}
+            if not self.constraints.propagate(narrowed, changed=change):
+                continue
+            result = self.repair({**chosen, change: version}, narrowed, funded, remaining - fee)
             if result is not None:
                 return result
         return None
