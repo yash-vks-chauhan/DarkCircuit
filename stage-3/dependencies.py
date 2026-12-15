@@ -1,4 +1,5 @@
-from collections import defaultdict
+from bisect import bisect_left
+from collections import defaultdict, deque
 
 from versions import package_fields, version_key
 
@@ -31,6 +32,44 @@ def provenance(packages, requirements):
     return roots
 
 
+def feasible_upgrades(current, newer, requires):
+    """Remove versions whose outgoing requirements have no remaining support."""
+    domains = {package: [version, *newer(package)] for package, version in current.items()}
+    dependents = defaultdict(set)
+    queued = set()
+    pending = deque()
+    for package, domain in domains.items():
+        for version in domain[1:]:
+            for target in requires(package, version):
+                dependents[target].add(package)
+                if package not in queued:
+                    queued.add(package)
+                    pending.append(package)
+
+    def supported(target, bounds):
+        versions = domains.get(target, ())
+        low, high = bounds
+        index = 0 if low is None else bisect_left(versions, low)
+        return index < len(versions) and (high is None or versions[index] < high)
+
+    while pending:
+        package = pending.popleft()
+        queued.remove(package)
+        previous = domains[package]
+        # An unchanged version may already have broken requirements on other
+        # unchanged packages. The search checks it if those packages move.
+        remaining = [previous[0]]
+        for version in previous[1:]:
+            if all(supported(target, bounds) for target, bounds in requires(package, version).items()):
+                remaining.append(version)
+        if len(remaining) < len(previous):
+            domains[package] = remaining
+            for dependent in dependents[package] - queued:
+                queued.add(dependent)
+                pending.append(dependent)
+    return {package: tuple(domain[1:]) for package, domain in domains.items()}
+
+
 class DeploymentUpgrades:
     def __init__(self, fleet, did, deployment):
         self.fleet = fleet
@@ -42,6 +81,7 @@ class DeploymentUpgrades:
             for target, bounds in self.requires(package, version).items():
                 self.incoming[target].append((package, bounds))
         self.available = {}
+        self.feasible = None
         self.selected = {}
 
     def requires(self, package, version):
@@ -76,6 +116,10 @@ class DeploymentUpgrades:
         chosen = {**self.selected, package: target}
         if not support:
             return chosen if next(self.violations(chosen), None) is None else None
+        if self.feasible is None:
+            self.feasible = feasible_upgrades(self.current, self.newer, self.requires)
+        if target not in self.feasible[package]:
+            return None
         return self.repair(chosen, funded, remaining - fee)
 
     def repair(self, chosen, funded, remaining):
@@ -87,10 +131,10 @@ class DeploymentUpgrades:
                 return None
             if source in chosen:
                 change = target
-                candidates = (version for version in self.newer(target) if in_range(version, bounds))
+                candidates = (version for version in self.feasible.get(target, ()) if in_range(version, bounds))
             else:
                 change = source
-                candidates = (version for version in self.newer(source)
+                candidates = (version for version in self.feasible[source]
                               if self.permits(source, version, target, chosen[target]))
             options = []
             for version in candidates:
