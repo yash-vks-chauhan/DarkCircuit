@@ -1,7 +1,7 @@
 import os
 import sys
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, unquote
 
@@ -65,11 +65,19 @@ def route_for(method, path):
     raise not_found()
 
 
+def request_key(headers):
+    keys = headers.get_all("Idempotency-Key", [])
+    if len(keys) == 1:
+        key = keys[0]
+        if 1 <= len(key) <= 200 and "\r" not in key and "\n" not in key:
+            return key
+    return None
+
+
 class Service:
-    def __init__(self, state_path, export_key):
+    def __init__(self, state_path):
         self.lock = Lock()
-        self.export_key = export_key
-        self.journal = Journal(state_path, export_key)
+        self.journal = Journal(state_path)
         self.fleet = self.journal.load()
 
     def replace(self, setup, records, fleet):
@@ -89,7 +97,7 @@ class Service:
             reset_body(setup)
             return self.replace(setup, (), Fleet(setup))
         if (method, path) == ("POST", "/_test/import"):
-            setup, records, fleet = restore(self.body(raw), self.export_key)
+            setup, records, fleet = restore(self.body(raw))
             return self.replace(setup, records, fleet)
 
         with self.lock:
@@ -111,17 +119,10 @@ class Service:
         if caller is None:
             raise APIError(401, "unauthenticated", "A current bearer token is required.")
         operation, roles, identifier = route_for(method, path)
-        if caller[0] not in roles:
-            raise APIError(403, "forbidden", "This caller cannot use the endpoint.")
+        if method == "POST":
+            return self.mutate(caller, operation, roles, identifier, headers, raw)
 
-        target = None
-        if operation in ("deployment", "scans", "changes"):
-            target = fleet.deployment(identifier, caller)
-        if operation in ("advisory", "exploited"):
-            target = fleet.advisories.get(identifier)
-            if target is None:
-                raise not_found()
-
+        target = self.resolve(caller, operation, roles, identifier)
         if operation == "deployment":
             return 200, {"deployment": target.view()}
         if operation == "advisory":
@@ -130,18 +131,43 @@ class Service:
             return 200, exposure_query(fleet, caller, query)
         if operation == "summary":
             return 200, fleet.summary()
-        return self.mutate(caller, operation, identifier, target, headers, raw)
+        raise AssertionError(operation)
 
-    def mutate(self, caller, operation, identifier, target, headers, raw):
-        body = self.body(raw)
-        mutation_body(operation, body)
-        keys = headers.get_all("Idempotency-Key", [])
-        require(
-            len(keys) == 1 and 1 <= len(keys[0]) <= 200
-            and "\r" not in keys[0] and "\n" not in keys[0],
-            "An Idempotency-Key of 1 to 200 characters is required.",
-        )
-        key = keys[0]
+    def resolve(self, caller, operation, roles, identifier):
+        if caller[0] not in roles:
+            raise APIError(403, "forbidden", "This caller cannot use the endpoint.")
+
+        if operation in ("deployment", "scans", "changes"):
+            return self.fleet.deployment(identifier, caller)
+        if operation in ("advisory", "exploited"):
+            target = self.fleet.advisories.get(identifier)
+            if target is None:
+                raise not_found()
+            return target
+        return None
+
+    def remember_refusal(self, caller, key, operation, identifier, raw, error):
+        # Role, path and body errors still take precedence over key reuse.
+        # Reserve an unused key without letting an early failure overwrite a receipt.
+        if key is None or self.journal.previous(caller, key) is not None:
+            return
+        try:
+            fingerprint = encode_json(self.body(raw))
+        except (APIError, RecursionError):
+            fingerprint = "unreadable" if raw is None else "invalid:" + sha256(raw).hexdigest()
+        status, result = error.response()
+        self.journal.append((*caller, key, operation, identifier, fingerprint, status, encode_json(result)))
+
+    def mutate(self, caller, operation, roles, identifier, headers, raw):
+        key = request_key(headers)
+        try:
+            target = self.resolve(caller, operation, roles, identifier)
+            body = self.body(raw)
+            mutation_body(operation, body)
+            require(key is not None, "An Idempotency-Key of 1 to 200 characters is required.")
+        except APIError as error:
+            self.remember_refusal(caller, key, operation, identifier, raw, error)
+            raise
         fingerprint = operation, identifier, encode_json(body)
         previous = self.journal.previous(caller, key)
         if previous is not None:
@@ -234,12 +260,8 @@ class Server(ThreadingHTTPServer):
 
 def main():
     state_path = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
-    key_path = os.environ.get("EXPOSURE_EXPORT_KEY_FILE", "/app/export.key")
-    export_key = Path(key_path).read_bytes()
-    if len(export_key) < 32:
-        raise ValueError("The export signing key must be at least 32 bytes.")
     port = int(os.environ.get("PORT", "8080"))
-    service = Service(state_path, export_key)
+    service = Service(state_path)
     with Server(("0.0.0.0", port), Handler) as server:
         server.service = service
         server.serve_forever()
