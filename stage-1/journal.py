@@ -175,4 +175,10 @@ class Journal:
         with closing(sqlite3.connect(self.path)) as reader:
             reader.execute("BEGIN")
             payload = {"setup": self.setup(reader), "requests": list(self.history(reader))}
-        return {"format": FORMAT, "payload": payload, "sha256": checksum(payload)}
+        # Hash the same canonical payload bytes that go in the response.
+        encoded_payload = encode_json(payload).encode("ascii")
+        digest = sha256(encoded_payload).hexdigest().encode("ascii")
+        return b"".join((
+            b'{"format":', encode_json(FORMAT).encode("ascii"),
+            b',"payload":', encoded_payload, b',"sha256":"', digest, b'"}',
+        ))

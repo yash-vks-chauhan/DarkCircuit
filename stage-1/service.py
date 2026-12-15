@@ -219,7 +219,10 @@ class Handler(BaseHTTPRequestHandler):
             status, response = self.server.service.dispatch(self.command, self.path, self.headers, raw)
         except APIError as error:
             status, response = error.response()
-        encoded = b"" if response is None else encode_json(response).encode("ascii")
+        if isinstance(response, bytes):
+            encoded = response
+        else:
+            encoded = b"" if response is None else encode_json(response).encode("ascii")
         self.send_response(status)
         if response is not None:
             self.send_header("Content-Type", "application/json")
