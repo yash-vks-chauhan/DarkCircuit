@@ -196,10 +196,9 @@ class Fleet:
             record = {key: value for key, value in body.items() if key != "day"}
             return 201, {"advisory": {**record, "published_day": day, "exploited_day": None}}
         if operation == "exploited":
-            current = self.advisories[target]
-            if current.exploited_day is not None:
+            if target.exploited_day is not None:
                 raise conflict("already_exploited", "That advisory has been flagged.")
-            return 200, {"advisory": {**current.record, "exploited_day": day}}
+            return 200, {"advisory": {**target.record, "exploited_day": day}}
         if operation == "scans":
             packages = {item["package"]: item["version"] for item in body["packages"]}
             if any(version not in self.releases.get(name, ()) for name, version in packages.items()):
