@@ -1,4 +1,3 @@
-import hashlib
 import hmac
 import sqlite3
 from contextlib import closing
@@ -19,19 +18,19 @@ def replay(fleet, row):
         fleet.apply(operation, target, decode_json(body.encode()), decode_json(response.encode()))
 
 
-def digest(payload):
-    return hashlib.sha256(encode_json(payload).encode("ascii")).hexdigest()
+def signature(payload, key):
+    return hmac.digest(key, encode_json(payload).encode("ascii"), "sha256").hex()
 
 
-def restore(document):
-    fields(document, ("format", "payload", "sha256"))
+def restore(document, key):
+    fields(document, ("format", "payload", "signature"))
     require(document["format"] == FORMAT, "Unrecognized export format.")
-    payload, checksum = document["payload"], document["sha256"]
+    payload, seal = document["payload"], document["signature"]
     fields(payload, ("setup", "requests"))
     require(
-        type(checksum) is str and checksum.isascii()
-        and hmac.compare_digest(checksum, digest(payload)),
-        "The export checksum does not match.",
+        type(seal) is str and seal.isascii() and len(seal) == 64
+        and hmac.compare_digest(seal, signature(payload, key)),
+        "The export signature is invalid.",
     )
     setup, records = payload["setup"], payload["requests"]
     if setup is not None:
@@ -41,15 +40,15 @@ def restore(document):
     seen = set()
     for row in records:
         require(type(row) is list and len(row) == 8, "Invalid journal record.")
-        role, scope, key, operation, target, body, status, response = row
+        role, scope, request_key, operation, target, body, status, response = row
         require(
-            all(type(value) is str for value in (role, scope, key, operation, target, body, response))
+            all(type(value) is str for value in (role, scope, request_key, operation, target, body, response))
             and operation in OPERATIONS and (role, scope) in fleet.tokens
-            and 1 <= len(key) <= 200
+            and 1 <= len(request_key) <= 200
             and type(status) is int and status in (200, 201, 404, 409),
             "Invalid journal record.",
         )
-        identity = role, scope, key
+        identity = role, scope, request_key
         require(identity not in seen, "Duplicate request in export.")
         seen.add(identity)
         try:
@@ -60,8 +59,9 @@ def restore(document):
 
 
 class Journal:
-    def __init__(self, path):
+    def __init__(self, path, export_key):
         self.path = path
+        self.export_key = export_key
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -126,4 +126,4 @@ class Journal:
         with closing(sqlite3.connect(self.path)) as reader:
             reader.execute("BEGIN")
             payload = {"setup": self.setup(reader), "requests": list(self.history(reader))}
-        return {"format": FORMAT, "payload": payload, "sha256": digest(payload)}
+        return {"format": FORMAT, "payload": payload, "signature": signature(payload, self.export_key)}

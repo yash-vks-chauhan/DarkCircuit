@@ -1,6 +1,7 @@
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, unquote
 
@@ -65,9 +66,10 @@ def route_for(method, path):
 
 
 class Service:
-    def __init__(self, state_path):
+    def __init__(self, state_path, export_key):
         self.lock = Lock()
-        self.journal = Journal(state_path)
+        self.export_key = export_key
+        self.journal = Journal(state_path, export_key)
         self.fleet = self.journal.load()
 
     def replace(self, setup, records, fleet):
@@ -87,7 +89,7 @@ class Service:
             reset_body(setup)
             return self.replace(setup, (), Fleet(setup))
         if (method, path) == ("POST", "/_test/import"):
-            setup, records, fleet = restore(self.body(raw))
+            setup, records, fleet = restore(self.body(raw), self.export_key)
             return self.replace(setup, records, fleet)
 
         with self.lock:
@@ -232,8 +234,12 @@ class Server(ThreadingHTTPServer):
 
 def main():
     state_path = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
+    key_path = os.environ.get("EXPOSURE_EXPORT_KEY_FILE", "/app/export.key")
+    export_key = Path(key_path).read_bytes()
+    if len(export_key) < 32:
+        raise ValueError("The export signing key must be at least 32 bytes.")
     port = int(os.environ.get("PORT", "8080"))
-    service = Service(state_path)
+    service = Service(state_path, export_key)
     with Server(("0.0.0.0", port), Handler) as server:
         server.service = service
         server.serve_forever()

@@ -14,8 +14,12 @@ journal across container restarts and recreation.
 
 Each mutation commits its request and response before the server sends the
 response. The service replays accepted changes at startup. State export and
-import transfer this journal and the reset configuration. Treat exports as
-credentials because they contain current and historical bearer tokens.
+import transfer this journal and the reset configuration. Containers created
+from the same image share the export signing key. To transfer state between
+independently built images, start both containers with the same readable key
+file of at least 32 random bytes and set `EXPOSURE_EXPORT_KEY_FILE` to its
+container path. Treat exports as credentials because they contain current
+and historical bearer tokens.
 
 The planner scores released upgrades by the immediate change in risk, including
 advisories the target version would introduce. It ranks upgrade candidates that
