@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from urllib.parse import parse_qs, unquote
 
-from journal import Journal, read_body, refusal_fingerprint, restore
+from journal import EncodedExport, Journal, read_body, refusal_fingerprint, restore
 from model import Fleet, conflict, forbidden, not_found
 from validation import APIError, ID, decode_json, encode_json, mutation_body, require, reset_body
 
@@ -219,18 +219,18 @@ class Handler(BaseHTTPRequestHandler):
             status, response = self.server.service.dispatch(self.command, self.path, self.headers, raw)
         except APIError as error:
             status, response = error.response()
-        if isinstance(response, bytes):
-            encoded = response
+        if isinstance(response, EncodedExport):
+            parts = response.parts
         else:
-            encoded = b"" if response is None else encode_json(response).encode("ascii")
+            parts = () if response is None else (encode_json(response).encode("ascii"),)
         self.send_response(status)
         if response is not None:
             self.send_header("Content-Type", "application/json")
         if status != 204:
-            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Content-Length", str(sum(map(len, parts))))
         self.end_headers()
-        if encoded:
-            self.wfile.write(encoded)
+        for part in parts:
+            self.wfile.write(part)
 
     do_GET = serve
     do_POST = serve

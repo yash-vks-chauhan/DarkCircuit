@@ -1,6 +1,7 @@
 import sqlite3
 from base64 import b64decode, b64encode
 from contextlib import closing
+from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 from json import loads
@@ -11,7 +12,13 @@ from validation import APIError, decode_json, encode_json, fields, mutation_body
 
 
 FORMAT = "exposure-stage-1-journal-v3"
+EXPORT_PREFIX = b'{"format":' + encode_json(FORMAT).encode("ascii") + b',"payload":'
 ROW_COLUMNS = "role, scope, request_key, operation, target, body, status, response"
+
+
+@dataclass(frozen=True)
+class EncodedExport:
+    parts: tuple[bytes, ...]
 
 
 def read_body(raw):
@@ -178,7 +185,4 @@ class Journal:
         # Hash the same canonical payload bytes that go in the response.
         encoded_payload = encode_json(payload).encode("ascii")
         digest = sha256(encoded_payload).hexdigest().encode("ascii")
-        return b"".join((
-            b'{"format":', encode_json(FORMAT).encode("ascii"),
-            b',"payload":', encoded_payload, b',"sha256":"', digest, b'"}',
-        ))
+        return EncodedExport((EXPORT_PREFIX, encoded_payload, b',"sha256":"' + digest + b'"}'))
