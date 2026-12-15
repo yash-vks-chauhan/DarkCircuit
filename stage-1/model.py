@@ -1,8 +1,9 @@
 from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, field
-from functools import cache
+from functools import lru_cache
 from itertools import accumulate
+from operator import itemgetter
 
 from validation import APIError, VERSION_BASE, version_number
 
@@ -31,20 +32,40 @@ class Deployment:
     info: dict
     packages: dict = field(default_factory=dict)
     opened: dict = field(default_factory=dict)
+    overdue_cache: dict = field(default_factory=dict)
     last_scan_day: int | None = None
 
     def view(self, changes=None, packages=None, scan_day=None):
+        if packages is None:
+            packages = [
+                {"package": package, "version": version}
+                for package, version in sorted(self.packages.items())
+            ]
         return {
             **self.info,
             **(changes or {}),
-            "packages": [
-                {"package": package, "version": version}
-                for package, version in sorted(
-                    (self.packages if packages is None else packages).items()
-                )
-            ],
+            "packages": packages,
             "last_scan_day": self.last_scan_day if scan_day is None else scan_day,
         }
+
+    def overdue(self, package, opened, day, advisories):
+        cached = self.overdue_cache.get(package)
+        if cached is not None:
+            since, until, overdue = cached
+            if day >= since and (until is None or day < until):
+                return overdue
+
+        overdue = set()
+        next_change = None
+        for aid in opened:
+            first_overdue_day = self.opened[aid] + advisories[aid].fix_interval + 1
+            if day >= first_overdue_day:
+                overdue.add(aid)
+            elif next_change is None or first_overdue_day < next_change:
+                next_change = first_overdue_day
+        result = frozenset(overdue)
+        self.overdue_cache[package] = day, next_change, result
+        return result
 
 
 class Advisory:
@@ -150,6 +171,7 @@ class Fleet:
         self.advisories = {}
         self.package_advisories = defaultdict(dict)
         self.affected_cache = defaultdict(dict)
+        self.upgrade_options = {}
         self.planned_days = set()
         self.cached_summary = None
         if setup is not None:
@@ -201,9 +223,11 @@ class Fleet:
             old, new = previous.get(package), packages.get(package)
             if old != new:
                 before, after = self.affected(package, old), self.affected(package, new)
-                for aid in before - after:
-                    del deployment.opened[aid]
-                deployment.opened.update(dict.fromkeys(after - before, day))
+                if before != after:
+                    deployment.overdue_cache.pop(package, None)
+                    for aid in before - after:
+                        del deployment.opened[aid]
+                    deployment.opened.update(dict.fromkeys(after - before, day))
         deployment.packages = packages
         deployment.last_scan_day = day
 
@@ -226,10 +250,12 @@ class Fleet:
                 raise conflict("already_exploited", "That advisory has been flagged.")
             return 200, {"advisory": {**target.record, "exploited_day": day}}
         if operation == "scans":
-            packages = {item["package"]: item["version"] for item in body["packages"]}
-            if any(version not in self.releases.get(name, ()) for name, version in packages.items()):
+            packages = body["packages"]
+            if any(item["version"] not in self.releases.get(item["package"], ()) for item in packages):
                 raise conflict("unknown_release", "The scan names an unreleased package version.")
-            return 200, {"deployment": target.view(packages=packages, scan_day=day)}
+            return 200, {
+                "deployment": target.view(packages=sorted(packages, key=itemgetter("package")), scan_day=day),
+            }
         if operation == "changes":
             changes = {key: value for key, value in body.items() if key != "day"}
             return 200, {"deployment": target.view(changes=changes)}
@@ -250,17 +276,20 @@ class Fleet:
         day = body["day"]
         if operation == "releases":
             self.releases[body["package"]].add(body["version"])
+            self.upgrade_options.pop(body["package"], None)
         elif operation in ("advisories", "exploited"):
             record = result["advisory"]
             aid, package = record["advisory_id"], record["package"]
             advisory = Advisory(record)
             self.advisories[aid] = self.package_advisories[package][aid] = advisory
+            self.upgrade_options.pop(package, None)
             if operation == "advisories":
                 self.affected_cache.pop(package, None)
                 for deployment in self.deployments.values():
                     version = deployment.packages.get(package)
                     if version is not None and advisory.affects(version_number(version)):
                         deployment.opened[aid] = day
+                        deployment.overdue_cache.pop(package, None)
         elif operation == "scans":
             packages = {item["package"]: item["version"] for item in body["packages"]}
             self.apply_scan(self.deployments[identifier], packages, day)
@@ -339,14 +368,6 @@ class Fleet:
         if slots == 0:
             return []
 
-        @cache
-        def package_options(package):
-            return PackageOptions(self.releases[package], self.package_advisories[package], day)
-
-        @cache
-        def best_upgrade(package, version, opened, overdue):
-            return package_options(package).best_upgrade(version, opened, overdue)
-
         candidates = []
         weekday = day % 7
         for did, deployment in self.deployments.items():
@@ -358,11 +379,13 @@ class Fleet:
                 opened = self.affected(package, version)
                 if not opened:
                     continue
-                overdue = frozenset(
-                    aid for aid in opened
-                    if day > deployment.opened[aid] + self.advisories[aid].fix_interval
-                )
-                upgrade = best_upgrade(package, version, opened, overdue)
+                best_upgrade = self.upgrade_options.get(package)
+                if best_upgrade is None:
+                    options = PackageOptions(self.releases[package], self.package_advisories[package], day)
+                    best_upgrade = lru_cache(maxsize=512)(options.best_upgrade)
+                    self.upgrade_options[package] = best_upgrade
+                overdue = deployment.overdue(package, opened, day, self.advisories)
+                upgrade = best_upgrade(version, opened, overdue)
                 if upgrade is not None:
                     reduction, closed, newer = upgrade
                     candidates.append((-reduction * deployment.info["criticality"], -closed,

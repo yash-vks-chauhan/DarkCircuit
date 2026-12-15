@@ -6,6 +6,9 @@ ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 VERSION_BASE = 10**9
+CANONICAL_JSON = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+)
 
 
 class APIError(Exception):
@@ -45,7 +48,7 @@ def decode_json(raw):
 
 
 def encode_json(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return CANONICAL_JSON.encode(value)
 
 
 def fields(body, required, optional=()):

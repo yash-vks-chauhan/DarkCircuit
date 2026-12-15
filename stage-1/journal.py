@@ -3,6 +3,7 @@ from base64 import b64decode, b64encode
 from contextlib import closing
 from functools import lru_cache
 from hashlib import sha256
+from json import loads
 from pathlib import Path
 
 from model import Fleet, MUTATION_ROLES, TARGETED_MUTATIONS
@@ -42,7 +43,7 @@ def inspect_body(operation, fingerprint):
         except APIError as error:
             return None, error.response()
     else:
-        body = decode_json(fingerprint)
+        body = loads(fingerprint)
         require(encode_json(body) == fingerprint, "Invalid request fingerprint.")
     try:
         mutation_body(operation, body)
