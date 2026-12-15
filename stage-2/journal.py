@@ -1,0 +1,213 @@
+import sqlite3
+from base64 import b64decode, b64encode
+from contextlib import closing
+from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
+from json import loads
+from pathlib import Path
+
+from model import Fleet, MUTATION_ROLES, TARGETED_MUTATIONS
+from validation import APIError, decode_json, encode_json, fields, mutation_body, require, reset_body
+
+
+LEGACY_FORMAT = "exposure-stage-1-journal-v3"
+FORMAT = "exposure-stage-2-journal-v1"
+EXPORT_PREFIX = b'{"format":' + encode_json(FORMAT).encode("ascii") + b',"payload":'
+ROW_COLUMNS = "role, scope, request_key, operation, target, body, status, response"
+
+
+@dataclass(frozen=True)
+class EncodedExport:
+    parts: tuple[bytes, ...]
+
+
+def read_body(raw):
+    require(raw is not None, "The body must be valid JSON.")
+    return decode_json(raw)
+
+
+def refusal_fingerprint(raw):
+    if raw is None:
+        return "unreadable"
+    try:
+        return encode_json(read_body(raw))
+    except (APIError, ValueError, RecursionError):
+        # Keep bytes only when canonical JSON cannot reproduce the input.
+        return "raw:" + b64encode(raw).decode("ascii")
+
+
+def inspect_body(operation, fingerprint, legacy):
+    if fingerprint == "unreadable":
+        return None, APIError(422, "validation_failed", "The body must be valid JSON.").response()
+    if fingerprint.startswith("raw:"):
+        try:
+            raw = b64decode(fingerprint[4:], validate=True)
+        except ValueError:
+            require(False, "Invalid raw request in export.")
+        require(refusal_fingerprint(raw) == fingerprint, "Invalid request fingerprint.")
+        try:
+            body = read_body(raw)
+        except APIError as error:
+            return None, error.response()
+    else:
+        body = loads(fingerprint)
+        require(encode_json(body) == fingerprint, "Invalid request fingerprint.")
+    try:
+        mutation_body(operation, body, legacy)
+    except APIError as error:
+        return None, error.response()
+    return body, None
+
+
+def checksum(payload):
+    try:
+        return sha256(encode_json(payload).encode("ascii")).hexdigest()
+    except (RecursionError, ValueError):
+        require(False, "Invalid export payload.")
+
+
+def legacy_response(value):
+    if isinstance(value, dict):
+        return {key: legacy_response(item) for key, item in value.items() if key != "ecosystem"}
+    if isinstance(value, list):
+        return [legacy_response(item) for item in value]
+    return value
+
+
+def restore(document):
+    fields(document, ("format", "payload", "sha256"))
+    require(document["format"] in (LEGACY_FORMAT, FORMAT), "Unrecognized export format.")
+    payload, expected_checksum = document["payload"], document["sha256"]
+    legacy = document["format"] == LEGACY_FORMAT
+    fields(payload, ("setup", "requests") if legacy else ("setup", "requests", "legacy_requests"))
+    require(type(expected_checksum) is str and len(expected_checksum) == 64
+            and expected_checksum == checksum(payload), "The export checksum is invalid.")
+    setup, records = payload["setup"], payload["requests"]
+    if setup is not None:
+        reset_body(setup)
+    require(type(records) is list, "Invalid request journal.")
+    legacy_requests = len(records) if legacy else payload["legacy_requests"]
+    require(type(legacy_requests) is int and 0 <= legacy_requests <= len(records),
+            "Invalid legacy request count.")
+    fleet = Fleet(setup)
+    seen = set()
+    # Many deployments submit the same scan on the same day. Cache the parse
+    # and body validation while still checking each receipt against its state.
+    request_body = lru_cache(maxsize=1024)(inspect_body)
+    for index, row in enumerate(records):
+        legacy = index < legacy_requests
+        require(type(row) is list and len(row) == 8, "Invalid journal record.")
+        role, scope, request_key, operation, target, body, status, response = row
+        require(
+            all(type(value) is str for value in (role, scope, request_key, operation, target, body, response))
+            and operation in MUTATION_ROLES and (role, scope) in fleet.tokens
+            and (not legacy or operation not in ("yanks", "freezes"))
+            and bool(target) == (operation in TARGETED_MUTATIONS)
+            and 1 <= len(request_key) <= 200 and "\r" not in request_key and "\n" not in request_key
+            and type(status) is int,
+            "Invalid journal record.",
+        )
+        identity = role, scope, request_key
+        require(identity not in seen, "Duplicate request in export.")
+        seen.add(identity)
+        try:
+            request_key.encode()
+            target.encode()
+            request, body_refusal = request_body(operation, body, legacy)
+        except (RecursionError, ValueError):
+            require(False, "Invalid request in export.")
+        try:
+            resolved = fleet.mutation_target((role, scope), operation, target)
+            expected_status, result = body_refusal or fleet.decide(operation, resolved, request, (role, scope))
+        except APIError as error:
+            expected_status, result = error.response()
+        expected_result = legacy_response(result) if legacy else result
+        require(status == expected_status and response == encode_json(expected_result), "Inconsistent request receipt.")
+        if status in (200, 201):
+            fleet.apply(operation, target, request, result)
+    return setup, records, fleet, legacy_requests
+
+
+class Journal:
+    def __init__(self, path):
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS setup (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                body TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO setup VALUES (1, 'null');
+            CREATE TABLE IF NOT EXISTS journal_format (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                legacy_requests INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO journal_format VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS request (
+                sequence INTEGER PRIMARY KEY,
+                role TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                request_key TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target TEXT NOT NULL,
+                body TEXT NOT NULL,
+                status INTEGER NOT NULL,
+                response TEXT NOT NULL,
+                UNIQUE (role, scope, request_key)
+            );
+        """)
+
+    @staticmethod
+    def setup(db):
+        raw, = db.execute("SELECT body FROM setup WHERE singleton = 1").fetchone()
+        return decode_json(raw.encode())
+
+    @staticmethod
+    def history(db):
+        return db.execute(f"SELECT {ROW_COLUMNS} FROM request ORDER BY sequence")
+
+    def load(self):
+        fleet = Fleet(self.setup(self.db))
+        for _, _, _, operation, target, body, status, response in self.history(self.db):
+            if status in (200, 201):
+                advisory = decode_json(response) if operation in ("advisories", "exploited") else None
+                fleet.apply(operation, target, decode_json(body), advisory)
+        return fleet
+
+    def previous(self, caller, key):
+        return self.db.execute(
+            """SELECT operation, target, body, status, response FROM request
+               WHERE role = ? AND scope = ? AND request_key = ?""",
+            (*caller, key),
+        ).fetchone()
+
+    def append(self, row):
+        with self.db:
+            self.db.execute(f"INSERT INTO request ({ROW_COLUMNS}) VALUES (?,?,?,?,?,?,?,?)", row)
+
+    def replace(self, setup, history, legacy_requests):
+        with self.db:
+            self.db.execute("UPDATE setup SET body = ? WHERE singleton = 1", (encode_json(setup),))
+            self.db.execute("UPDATE journal_format SET legacy_requests = ? WHERE singleton = 1",
+                            (legacy_requests,))
+            self.db.execute("DELETE FROM request")
+            self.db.executemany(
+                f"INSERT INTO request ({ROW_COLUMNS}) VALUES (?,?,?,?,?,?,?,?)", history
+            )
+
+    def export(self):
+        # A separate WAL reader gives export a consistent snapshot without
+        # holding the API's lock during JSON serialization or network writes.
+        with closing(sqlite3.connect(self.path)) as reader:
+            reader.execute("BEGIN")
+            legacy_requests, = reader.execute("SELECT legacy_requests FROM journal_format").fetchone()
+            payload = {"setup": self.setup(reader), "requests": list(self.history(reader)),
+                       "legacy_requests": legacy_requests}
+        # Hash the same canonical payload bytes that go in the response.
+        encoded_payload = encode_json(payload).encode("ascii")
+        digest = sha256(encoded_payload).hexdigest().encode("ascii")
+        return EncodedExport((EXPORT_PREFIX, encoded_payload, b',"sha256":"' + digest + b'"}'))
