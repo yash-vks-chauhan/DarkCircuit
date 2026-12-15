@@ -1,11 +1,13 @@
 import json
 import re
+from functools import lru_cache
 
 
 ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 VERSION_BASE = 10**9
+SCANNED_PACKAGE_FIELDS = frozenset(("package", "version"))
 CANONICAL_JSON = json.JSONEncoder(
     sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False,
 )
@@ -53,7 +55,7 @@ def encode_json(value):
 
 def fields(body, required, optional=()):
     require(type(body) is dict, "Expected an object.")
-    required = set(required)
+    required = frozenset(required)
     require(
         (required <= body.keys() <= required.union(optional)) if optional else body.keys() == required,
         "Object has missing or unknown fields.",
@@ -145,16 +147,23 @@ def advisories(body):
             )
 
 
+@lru_cache(maxsize=4096)
+def valid_package_version(package, version):
+    return PACKAGE.fullmatch(package) is not None and VERSION.fullmatch(version) is not None
+
+
 def scans(body):
     fields(body, ("day", "packages"))
     array(body["packages"], "packages")
     packages = set()
     for released in body["packages"]:
-        fields(released, ("package", "version"))
-        matches(released["package"], PACKAGE, "package")
-        matches(released["version"], VERSION, "version")
-        require(released["package"] not in packages, "Packages must be unique in a scan.")
-        packages.add(released["package"])
+        fields(released, SCANNED_PACKAGE_FIELDS)
+        package, version = released["package"], released["version"]
+        if type(package) is not str or type(version) is not str or not valid_package_version(package, version):
+            matches(package, PACKAGE, "package")
+            matches(version, VERSION, "version")
+        require(package not in packages, "Packages must be unique in a scan.")
+        packages.add(package)
 
 
 def mutation_body(operation, body):
