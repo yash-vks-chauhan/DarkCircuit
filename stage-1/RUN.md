@@ -14,10 +14,11 @@ journal across container restarts and recreation.
 
 Each mutation commits its request and response before the server sends the
 response. The service replays accepted changes at startup. State export and
-import transfer this journal and the reset configuration. Exports can move between
-independently built images. The service verifies the versioned format and
-checksum before replacing state. Treat exports as credentials because they
-contain current and historical bearer tokens.
+import transfer this journal and the reset configuration. Exports can move
+between independently built images. Before replacing state, the service
+verifies the format and checksum, then replays each request to verify its
+stored status and response. Treat exports as credentials because they contain
+current and historical bearer tokens.
 
 The planner scores released upgrades by the immediate change in risk, including
 advisories the target version would introduce. It ranks upgrade candidates that

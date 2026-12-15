@@ -1,49 +1,60 @@
 import sqlite3
+from base64 import b64decode, b64encode
 from contextlib import closing
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
-from model import Fleet
-from validation import decode_json, encode_json, fields, mutation_body, require, reset_body
+from model import Fleet, MUTATION_ROLES, TARGETED_MUTATIONS
+from validation import APIError, decode_json, encode_json, fields, mutation_body, require, reset_body
 
 
-FORMAT = "exposure-stage-1-journal-v2"
+FORMAT = "exposure-stage-1-journal-v3"
 ROW_COLUMNS = "role, scope, request_key, operation, target, body, status, response"
-SUCCESS = {
-    "releases": 201, "advisories": 201, "exploited": 200, "scans": 200,
-    "changes": 200, "tokens": 200, "plans": 201,
-}
-REFUSALS = {
-    403: {"forbidden"},
-    404: {"not_found"},
-    409: {"stale_time", "already_released", "already_exists", "already_exploited",
-          "unknown_release", "token_taken", "already_planned"},
-    422: {"validation_failed"},
-}
 
 
-def replay(fleet, row, validate=False):
-    _, _, _, operation, target, body, status, response = row
-    if status in (200, 201):
-        request = decode_json(body.encode())
-        if validate:
-            mutation_body(operation, request)
-            require(request["day"] >= fleet.day, "Invalid journal day.")
-        advisory = decode_json(response.encode()) if operation in ("advisories", "exploited") else None
-        fleet.apply(operation, target, request, advisory)
-    elif validate:
-        result = decode_json(response.encode())
-        fields(result, ("error",))
-        fields(result["error"], ("code", "message"))
-        code, message = result["error"]["code"], result["error"]["message"]
-        require(type(code) is str and code in REFUSALS[status] and type(message) is str,
-                "Invalid journal refusal.")
+def read_body(raw):
+    require(raw is not None, "The body must be valid JSON.")
+    return decode_json(raw)
+
+
+def refusal_fingerprint(raw):
+    if raw is None:
+        return "unreadable"
+    try:
+        return encode_json(read_body(raw))
+    except (APIError, ValueError, RecursionError):
+        # Keep bytes only when canonical JSON cannot reproduce the input.
+        return "raw:" + b64encode(raw).decode("ascii")
+
+
+def inspect_body(operation, fingerprint):
+    if fingerprint == "unreadable":
+        return None, APIError(422, "validation_failed", "The body must be valid JSON.").response()
+    if fingerprint.startswith("raw:"):
+        try:
+            raw = b64decode(fingerprint[4:], validate=True)
+        except ValueError:
+            require(False, "Invalid raw request in export.")
+        require(refusal_fingerprint(raw) == fingerprint, "Invalid request fingerprint.")
+        try:
+            body = read_body(raw)
+        except APIError as error:
+            return None, error.response()
+    else:
+        body = decode_json(fingerprint)
+        require(encode_json(body) == fingerprint, "Invalid request fingerprint.")
+    try:
+        mutation_body(operation, body)
+    except APIError as error:
+        return None, error.response()
+    return body, None
 
 
 def checksum(payload):
     try:
         return sha256(encode_json(payload).encode("ascii")).hexdigest()
-    except RecursionError:
+    except (RecursionError, ValueError):
         require(False, "Invalid export payload.")
 
 
@@ -60,14 +71,18 @@ def restore(document):
     require(type(records) is list, "Invalid request journal.")
     fleet = Fleet(setup)
     seen = set()
+    # Many deployments submit the same scan on the same day. Cache the parse
+    # and body validation while still checking each receipt against its state.
+    request_body = lru_cache(maxsize=1024)(inspect_body)
     for row in records:
         require(type(row) is list and len(row) == 8, "Invalid journal record.")
         role, scope, request_key, operation, target, body, status, response = row
         require(
             all(type(value) is str for value in (role, scope, request_key, operation, target, body, response))
-            and operation in SUCCESS and (role, scope) in fleet.tokens
+            and operation in MUTATION_ROLES and (role, scope) in fleet.tokens
+            and bool(target) == (operation in TARGETED_MUTATIONS)
             and 1 <= len(request_key) <= 200 and "\r" not in request_key and "\n" not in request_key
-            and type(status) is int and (status == SUCCESS[operation] or status in REFUSALS),
+            and type(status) is int,
             "Invalid journal record.",
         )
         identity = role, scope, request_key
@@ -76,11 +91,17 @@ def restore(document):
         try:
             request_key.encode()
             target.encode()
-            body.encode()
-            response.encode()
-            replay(fleet, row, validate=True)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            require(False, "Invalid journal history.")
+            request, body_refusal = request_body(operation, body)
+        except (RecursionError, ValueError):
+            require(False, "Invalid request in export.")
+        try:
+            resolved = fleet.mutation_target((role, scope), operation, target)
+            expected_status, result = body_refusal or fleet.decide(operation, resolved, request)
+        except APIError as error:
+            expected_status, result = error.response()
+        require(status == expected_status and response == encode_json(result), "Inconsistent request receipt.")
+        if status in (200, 201):
+            fleet.apply(operation, target, request, result)
     return setup, records, fleet
 
 
@@ -122,8 +143,10 @@ class Journal:
 
     def load(self):
         fleet = Fleet(self.setup(self.db))
-        for row in self.history(self.db):
-            replay(fleet, row)
+        for _, _, _, operation, target, body, status, response in self.history(self.db):
+            if status in (200, 201):
+                advisory = decode_json(response) if operation in ("advisories", "exploited") else None
+                fleet.apply(operation, target, decode_json(body), advisory)
         return fleet
 
     def previous(self, caller, key):

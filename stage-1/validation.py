@@ -36,7 +36,7 @@ def reject_constant(_):
 def decode_json(raw):
     try:
         return json.loads(
-            raw.decode("utf-8"),
+            raw.decode("utf-8") if isinstance(raw, bytes) else raw,
             object_pairs_hook=object_from_pairs,
             parse_constant=reject_constant,
         )
@@ -45,14 +45,14 @@ def decode_json(raw):
 
 
 def encode_json(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def fields(body, required, optional=()):
     require(type(body) is dict, "Expected an object.")
     required = set(required)
     require(
-        required <= body.keys() <= required.union(optional),
+        (required <= body.keys() <= required.union(optional)) if optional else body.keys() == required,
         "Object has missing or unknown fields.",
     )
 

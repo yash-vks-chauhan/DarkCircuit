@@ -1,29 +1,32 @@
 import os
 import sys
-from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from urllib.parse import parse_qs, unquote
 
-from journal import Journal, restore
-from model import Fleet, conflict, not_found
+from journal import Journal, read_body, refusal_fingerprint, restore
+from model import Fleet, conflict, forbidden, not_found
 from validation import APIError, ID, decode_json, encode_json, mutation_body, require, reset_body
 
 
 sys.set_int_max_str_digits(0)
 
 ROUTES = {
-    ("GET", "/advisories/{id}"): ("advisory", ("ops",)),
-    ("GET", "/deployments/{id}"): ("deployment", ("team", "ops")),
-    ("GET", "/exposures"): ("exposures", ("team", "ops")),
-    ("GET", "/summary"): ("summary", ("ops",)),
-    ("POST", "/releases"): ("releases", ("feed",)),
-    ("POST", "/advisories"): ("advisories", ("feed",)),
-    ("POST", "/advisories/{id}/exploited"): ("exploited", ("feed",)),
-    ("POST", "/deployments/{id}/scans"): ("scans", ("scanner",)),
-    ("POST", "/deployments/{id}/changes"): ("changes", ("ops",)),
-    ("POST", "/tokens"): ("tokens", ("ops",)),
-    ("POST", "/plans"): ("plans", ("ops",)),
+    ("GET", "/advisories/{id}"): "advisory",
+    ("GET", "/deployments/{id}"): "deployment",
+    ("GET", "/exposures"): "exposures",
+    ("GET", "/summary"): "summary",
+    ("POST", "/releases"): "releases",
+    ("POST", "/advisories"): "advisories",
+    ("POST", "/advisories/{id}/exploited"): "exploited",
+    ("POST", "/deployments/{id}/scans"): "scans",
+    ("POST", "/deployments/{id}/changes"): "changes",
+    ("POST", "/tokens"): "tokens",
+    ("POST", "/plans"): "plans",
+}
+READ_ROLES = {
+    "advisory": ("ops",), "deployment": ("team", "ops"),
+    "exposures": ("team", "ops"), "summary": ("ops",),
 }
 
 
@@ -53,15 +56,15 @@ def exposure_query(fleet, caller, query):
 
 
 def route_for(method, path):
-    route = ROUTES.get((method, path))
-    if route is not None:
-        return (*route, "")
     segments = path.split("/")
     if len(segments) in (3, 4) and segments[1] in ("deployments", "advisories") and segments[2]:
         identifier, segments[2] = unquote(segments[2]), "{id}"
         route = ROUTES.get((method, "/".join(segments)))
         if route is not None:
-            return (*route, identifier)
+            return route, identifier
+    route = ROUTES.get((method, path))
+    if route is not None:
+        return route, ""
     raise not_found()
 
 
@@ -93,20 +96,15 @@ class Service:
         if (method, path) == ("GET", "/_test/export"):
             return 200, self.journal.export()
         if (method, path) == ("POST", "/_test/reset"):
-            setup = self.body(raw)
+            setup = read_body(raw)
             reset_body(setup)
             return self.replace(setup, (), Fleet(setup))
         if (method, path) == ("POST", "/_test/import"):
-            setup, records, fleet = restore(self.body(raw))
+            setup, records, fleet = restore(read_body(raw))
             return self.replace(setup, records, fleet)
 
         with self.lock:
             return self.authenticated(method, path, query, headers, raw)
-
-    @staticmethod
-    def body(raw):
-        require(raw is not None, "The body must be valid JSON.")
-        return decode_json(raw)
 
     def authenticated(self, method, path, query, headers, raw):
         fleet = self.fleet
@@ -118,51 +116,36 @@ class Service:
                 caller = fleet.callers.get(token)
         if caller is None:
             raise APIError(401, "unauthenticated", "A current bearer token is required.")
-        operation, roles, identifier = route_for(method, path)
+        operation, identifier = route_for(method, path)
         if method == "POST":
-            return self.mutate(caller, operation, roles, identifier, headers, raw)
+            return self.mutate(caller, operation, identifier, headers, raw)
 
-        target = self.resolve(caller, operation, roles, identifier)
+        if caller[0] not in READ_ROLES[operation]:
+            raise forbidden()
         if operation == "deployment":
-            return 200, {"deployment": target.view()}
+            return 200, {"deployment": fleet.deployment(identifier, caller).view()}
         if operation == "advisory":
-            return 200, {"advisory": target.record}
+            return 200, {"advisory": fleet.advisory(identifier).record}
         if operation == "exposures":
             return 200, exposure_query(fleet, caller, query)
         if operation == "summary":
             return 200, fleet.summary()
         raise AssertionError(operation)
 
-    def resolve(self, caller, operation, roles, identifier):
-        if caller[0] not in roles:
-            raise APIError(403, "forbidden", "This caller cannot use the endpoint.")
-
-        if operation in ("deployment", "scans", "changes"):
-            return self.fleet.deployment(identifier, caller)
-        if operation in ("advisory", "exploited"):
-            target = self.fleet.advisories.get(identifier)
-            if target is None:
-                raise not_found()
-            return target
-        return None
-
     def remember_refusal(self, caller, key, operation, identifier, raw, error):
         # Role, path and body errors still take precedence over key reuse.
         # Reserve an unused key without letting an early failure overwrite a receipt.
         if key is None or self.journal.previous(caller, key) is not None:
             return
-        try:
-            fingerprint = encode_json(self.body(raw))
-        except (APIError, RecursionError):
-            fingerprint = "unreadable" if raw is None else "invalid:" + sha256(raw).hexdigest()
+        fingerprint = refusal_fingerprint(raw)
         status, result = error.response()
         self.journal.append((*caller, key, operation, identifier, fingerprint, status, encode_json(result)))
 
-    def mutate(self, caller, operation, roles, identifier, headers, raw):
+    def mutate(self, caller, operation, identifier, headers, raw):
         key = request_key(headers)
         try:
-            target = self.resolve(caller, operation, roles, identifier)
-            body = self.body(raw)
+            target = self.fleet.mutation_target(caller, operation, identifier)
+            body = read_body(raw)
             mutation_body(operation, body)
             require(key is not None, "An Idempotency-Key of 1 to 200 characters is required.")
         except APIError as error:
@@ -173,7 +156,7 @@ class Service:
         if previous is not None:
             if previous[:3] != fingerprint:
                 raise conflict("idempotency_key_reuse", "The key belongs to a different request.")
-            return previous[3], decode_json(previous[4].encode())
+            return previous[3], decode_json(previous[4])
 
         try:
             status, result = self.fleet.decide(operation, target, body)

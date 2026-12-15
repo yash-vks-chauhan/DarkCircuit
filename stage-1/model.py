@@ -7,12 +7,23 @@ from itertools import accumulate
 from validation import APIError, VERSION_BASE, version_number
 
 
+MUTATION_ROLES = {
+    "releases": "feed", "advisories": "feed", "exploited": "feed", "scans": "scanner",
+    "changes": "ops", "tokens": "ops", "plans": "ops",
+}
+TARGETED_MUTATIONS = {"exploited", "scans", "changes"}
+
+
 def not_found():
     return APIError(404, "not_found", "The requested resource was not found.")
 
 
 def conflict(code, message):
     return APIError(409, code, message)
+
+
+def forbidden():
+    return APIError(403, "forbidden", "This caller cannot use the endpoint.")
 
 
 @dataclass
@@ -156,6 +167,21 @@ class Fleet:
         if deployment is None or caller[0] == "team" and deployment.info["team_id"] != caller[1]:
             raise not_found()
         return deployment
+
+    def advisory(self, advisory_id):
+        advisory = self.advisories.get(advisory_id)
+        if advisory is None:
+            raise not_found()
+        return advisory
+
+    def mutation_target(self, caller, operation, identifier):
+        if caller[0] != MUTATION_ROLES[operation]:
+            raise forbidden()
+        if operation in ("scans", "changes"):
+            return self.deployment(identifier, caller)
+        if operation == "exploited":
+            return self.advisory(identifier)
+        return None
 
     def affected(self, package, version):
         if version is None:
