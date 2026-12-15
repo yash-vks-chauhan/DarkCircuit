@@ -1,6 +1,8 @@
 import os
 import sys
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, unquote
 
@@ -31,6 +33,24 @@ READ_ROLES = {
     "advisory": ("ops",), "deployment": ("team", "ops"),
     "exposures": ("team", "ops"), "summary": ("ops",),
 }
+
+
+@dataclass(frozen=True)
+class Asset:
+    content: bytes
+    content_type: str
+
+
+def dashboard_assets():
+    directory = Path(__file__).resolve().parent
+    return {
+        path: Asset((directory / filename).read_bytes(), content_type)
+        for path, filename, content_type in (
+            ("/dashboard", "dashboard.html", "text/html; charset=utf-8"),
+            ("/dashboard.css", "dashboard.css", "text/css; charset=utf-8"),
+            ("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8"),
+        )
+    }
 
 
 def exposure_query(fleet, caller, query):
@@ -90,6 +110,7 @@ class Service:
         self.lock = Lock()
         self.journal = Journal(state_path)
         self.fleet = self.journal.load()
+        self.dashboard = dashboard_assets()
 
     def replace(self, setup, records, fleet, legacy_requests=0):
         with self.lock:
@@ -101,6 +122,8 @@ class Service:
         path, _, query = uri.partition("?")
         if (method, path) == ("GET", "/health"):
             return 200, {"status": "ok"}
+        if method == "GET" and path in self.dashboard:
+            return 200, self.dashboard[path]
         if (method, path) == ("GET", "/_test/export"):
             return 200, self.journal.export()
         if (method, path) == ("POST", "/_test/reset"):
@@ -231,13 +254,18 @@ class Handler(BaseHTTPRequestHandler):
             status, response = self.server.service.dispatch(self.command, self.path, self.headers, raw)
         except APIError as error:
             status, response = error.response()
-        if isinstance(response, EncodedExport):
+        content_type = "application/json"
+        if isinstance(response, Asset):
+            parts = (response.content,)
+            content_type = response.content_type
+        elif isinstance(response, EncodedExport):
             parts = response.parts
         else:
             parts = () if response is None else (encode_json(response).encode("ascii"),)
         self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
         if response is not None:
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
         if status != 204:
             self.send_header("Content-Length", str(sum(map(len, parts))))
         self.end_headers()
