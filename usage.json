@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/yashchauhan/hackathon/band-work/result",
+  "sessions": 5,
+  "models": {
+    "gpt-6.2-sol": {
+      "input": 815858,
+      "cache_write": 0,
+      "cache_read": 50230795,
+      "output": 236761,
+      "first": "2026-12-15T19:37:23.724Z",
+      "last": "2026-12-15T21:40:28.711Z",
+      "sessions": 5
+    }
+  }
+}
