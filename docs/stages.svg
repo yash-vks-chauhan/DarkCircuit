@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="408" viewBox="0 0 1000 408" role="img" aria-labelledby="title description"><title id="title">Four stages, nine independent reviews</title><desc id="description">Each row starts at dispatch. The four stages took 35 min 10 s, 15 min 24 s, 19 min 36 s and 13 min 3 s. Stages one and three required repairs.</desc>
+<rect width="1000" height="408" fill="#0d2926"/>
+<text x="36" y="56" text-anchor="start" font-family="Georgia, Times New Roman, serif" font-size="40" font-weight="400" letter-spacing="0" fill="#f5f5e9">Where the 83 active minutes went</text>
+<rect x="40.00" y="90" width="18.00" height="18" fill="#81debf"/>
+<text x="70" y="107" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="400" letter-spacing="0" fill="#f5f5e9">Dispatch + build</text>
+<rect x="315.00" y="90" width="18.00" height="18" fill="#f5c477"/>
+<text x="345" y="107" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="400" letter-spacing="0" fill="#f5f5e9">Review</text>
+<rect x="490.00" y="90" width="18.00" height="18" fill="#e68b76"/>
+<text x="520" y="107" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="400" letter-spacing="0" fill="#f5f5e9">Return + repair</text>
+<rect x="760.00" y="90" width="18.00" height="18" fill="#91a9c5"/>
+<text x="790" y="107" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="400" letter-spacing="0" fill="#f5f5e9">Verdict</text>
+<rect x="154.00" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="154.0" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">0</text>
+<rect x="246.50" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="246.5" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">5</text>
+<rect x="339.00" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="339.0" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">10</text>
+<rect x="431.50" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="431.5" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">15</text>
+<rect x="524.00" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="524.0" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">20</text>
+<rect x="616.50" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="616.5" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">25</text>
+<rect x="709.00" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="709.0" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">30</text>
+<rect x="801.50" y="139" width="1.00" height="208" fill="#37504b"/>
+<text x="801.5" y="377" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="18" font-weight="400" letter-spacing="0" fill="#b3cfc6">35</text>
+<text x="862" y="377" text-anchor="start" font-family="Menlo, Consolas, monospace" font-size="17" font-weight="400" letter-spacing="0" fill="#b3cfc6">minutes</text>
+<text x="40" y="174" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0" fill="#f5f5e9">Stage 1</text>
+<rect x="154.00" y="152" width="176.80" height="28" fill="#81debf"/>
+<rect x="330.80" y="152" width="55.71" height="28" fill="#f5c477"/>
+<rect x="386.51" y="152" width="60.78" height="28" fill="#e68b76"/>
+<rect x="447.29" y="152" width="31.84" height="28" fill="#f5c477"/>
+<rect x="479.14" y="152" width="153.09" height="28" fill="#e68b76"/>
+<rect x="632.23" y="152" width="46.47" height="28" fill="#f5c477"/>
+<rect x="678.70" y="152" width="78.93" height="28" fill="#e68b76"/>
+<rect x="757.63" y="152" width="41.75" height="28" fill="#f5c477"/>
+<rect x="799.38" y="152" width="5.24" height="28" fill="#91a9c5"/>
+<text x="955" y="174" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="20" font-weight="600" letter-spacing="0" fill="#f5f5e9">35m 10s</text>
+<text x="40" y="226" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0" fill="#f5f5e9">Stage 2</text>
+<rect x="154.00" y="204" width="160.44" height="28" fill="#81debf"/>
+<rect x="314.44" y="204" width="117.58" height="28" fill="#f5c477"/>
+<rect x="432.03" y="204" width="6.71" height="28" fill="#91a9c5"/>
+<text x="955" y="226" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="20" font-weight="600" letter-spacing="0" fill="#f5f5e9">15m 23s</text>
+<text x="40" y="278" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0" fill="#f5f5e9">Stage 3</text>
+<rect x="154.00" y="256" width="132.82" height="28" fill="#81debf"/>
+<rect x="286.82" y="256" width="66.42" height="28" fill="#f5c477"/>
+<rect x="353.24" y="256" width="41.30" height="28" fill="#e68b76"/>
+<rect x="394.54" y="256" width="19.83" height="28" fill="#f5c477"/>
+<rect x="414.37" y="256" width="68.46" height="28" fill="#e68b76"/>
+<rect x="482.84" y="256" width="27.55" height="28" fill="#f5c477"/>
+<rect x="510.39" y="256" width="6.06" height="28" fill="#91a9c5"/>
+<text x="955" y="278" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="20" font-weight="600" letter-spacing="0" fill="#f5f5e9">19m 35s</text>
+<text x="40" y="330" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0" fill="#f5f5e9">Stage 4</text>
+<rect x="154.00" y="308" width="165.21" height="28" fill="#81debf"/>
+<rect x="319.21" y="308" width="70.23" height="28" fill="#f5c477"/>
+<rect x="389.43" y="308" width="5.84" height="28" fill="#91a9c5"/>
+<text x="955" y="330" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="20" font-weight="600" letter-spacing="0" fill="#f5f5e9">13m 03s</text>
+</svg>
